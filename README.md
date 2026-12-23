@@ -4,7 +4,7 @@ Sensor data from connected cars flows into AWS, gets validated, and lands in que
 
 > **License:** © 2026 Arjun M. All rights reserved. Published for viewing and evaluation only, see [LICENSE](LICENSE).
 
-> **New in v5.1 (December 2026):** a reading that fails every retry is now kept in S3 in full and can be replayed with one command; GitHub Actions deploys, checks and destroys the stack after a manual approval, with no stored AWS key. Tested locally; the AWS run is pending, so the screenshots and diagrams below still show v5.0.
+> **New in v5.1 (December 2026):** a reading that fails every retry is now kept in S3 in full and can be replayed with one command; GitHub Actions deploys, checks and destroys the stack after a manual approval, with no stored AWS key. Deployed with that pipeline on 23 December 2026: 11 of 11 resilience checks and 5 of 5 failure-drill checks passed on the live stack, and Destroy left nothing behind. The run also found and fixed four problems that local tests could not show ([v5.1 on AWS](#v51-on-aws-23-december-2026)).
 >
 > **Status (v5.0, production upgrade):** the pipeline now runs on a production-style architecture: one IoT rule writes to an encrypted **Kinesis Data Stream**; Firehose reads the stream and lands **Parquet**; a **state Lambda** reads the same stream in batches and keeps the latest state per car (newest **valid** reading wins: late, duplicate, future-clock and impossible readings cannot corrupt it) and sends alerts with a cool-down, reminders and **hysteresis**; a scheduled check reports **offline** vehicles; failures retry, then are kept in S3 for replay, with a queue that raises the alarm; 11 alarms watch it (12 with the optional no-data alarm). `load_test.py` measures throughput and latency, `resilience_test.py` proves the real-world cases on the live stack. See [docs/PERFORMANCE_SCALABILITY.md](docs/PERFORMANCE_SCALABILITY.md) for the current-vs-production analysis.
 >
@@ -12,9 +12,9 @@ Sensor data from connected cars flows into AWS, gets validated, and lands in que
 
 ### Architecture
 
-![Architecture diagram v5.0](screenshots/AWS_Architecture_Diagram-Dark.png)
+![Architecture diagram v5.1](screenshots/AWS_Architecture_Diagram-Dark.png)
 
-*Architecture v5.0 with official AWS icons (light version: [AWS_Architecture_Diagram-Default.png](screenshots/AWS_Architecture_Diagram-Default.png)). The same v5.0 design as a plain flowchart is kept as `AWS_Architecture_Diagram-Flowchart-Dark.png` and `AWS_Architecture_Diagram-Flowchart-Default.png`; the earlier v4.1 diagrams (three IoT rules) are kept as `AWS_Architecture_Diagram-Dark(old).png` and `AWS_Architecture_Diagram-Default(old).png`. The icon diagrams were generated with AI (ChatGPT) from a written description of the deployed design, then checked by the author against `template.yaml` and corrected where the picture was wrong. `template.yaml` is the source of truth if it differs. The design follows published patterns; see [section 12](#12-design-basis-history-and-references).*
+*Architecture v5.1 with official AWS icons (light version: [AWS_Architecture_Diagram-Default.png](screenshots/AWS_Architecture_Diagram-Default.png)), made with an AI tool (Claude) from `template.yaml`. The red frame is new in v5.1. The same design as a plain flowchart: `AWS_Architecture_Diagram-Flowchart-Dark.png` and `AWS_Architecture_Diagram-Flowchart-Default.png`. Earlier diagrams are kept: v5.0 as `AWS_Architecture_Diagram-Dark-v5.0.png` and `AWS_Architecture_Diagram-Default-v5.0.png`, v4.1 (three IoT rules) as `AWS_Architecture_Diagram-Dark(old).png` and `AWS_Architecture_Diagram-Default(old).png`.*
 
 ## Contents
 1. [What it covers](#1-what-it-covers)
@@ -83,7 +83,7 @@ The history path (S3/Athena) is **near-real-time** (about 2 minutes with the dem
 │   ├── failure_drill.py            break, store, repair, replay: proves the above on the live stack (v5.1)
 │   └── teardown.sh                 delete the whole project, fix what blocks the delete, prove nothing is left
 ├── bootstrap/github-oidc.yaml      one-time setup: GitHub sign-in to AWS and two roles (v5.1)
-├── tests/                          114 unit tests (no AWS account needed)
+├── tests/                          115 unit tests (no AWS account needed)
 ├── screenshots/                    architecture diagram and redacted evidence from real runs (section 13)
 ├── docs/
 │   ├── PRODUCTION_READINESS.md     gap analysis and roadmap from proof of concept to production
@@ -176,13 +176,13 @@ The free tier of an external LLM API may use prompts to improve the provider's p
 | vehicle-telemetry-firehose-delivery | Firehose cannot deliver to S3 |
 | vehicle-telemetry-data-freshness | oldest record in Firehose is older than 20 minutes |
 | vehicle-telemetry-transform-errors | the validation Lambda crashes |
-| vehicle-telemetry-state-errors | the state Lambda fails (it retries) |
+| vehicle-telemetry-state-errors | the state Lambda fails, or hands a reading back for a retry |
 | vehicle-telemetry-state-lag | latest state is more than 60 s behind the stream for 3 minutes |
 | vehicle-telemetry-state-dlq | a reading failed every retry and waits in S3 for a replay |
 | vehicle-telemetry-parquet-conversion-failed | Firehose could not convert records to Parquet |
 | vehicle-telemetry-offline-check-errors | the offline-detection Lambda failed |
 | vehicle-telemetry-alert-delivery-failed | SNS cannot deliver a driver/support alert |
-| vehicle-telemetry-no-data (optional) | no MQTT messages for 10 minutes; off by default (`EnableNoDataAlarm=true` to turn on) |
+| vehicle-telemetry-no-data (optional) | no readings in the stream for 10 minutes; off by default (`EnableNoDataAlarm=true` to turn on) |
 
 * **Logs** (30 days): `/aws/lambda/vehicle-telemetry-transform`, `/aws/lambda/vehicle-telemetry-state`, `/vehicle-telemetry/firehose`, `/vehicle-telemetry/iot-rule-errors`.
 
@@ -190,7 +190,7 @@ The free tier of an external LLM API may use prompts to improve the provider's p
 
 ```bash
 pip install -r requirements.txt
-python3 -m pytest -q          # 114 passed, no AWS account needed
+python3 -m pytest -q          # 115 passed, no AWS account needed
 cfn-lint template.yaml
 ```
 
@@ -234,7 +234,7 @@ export AWS_REGION=ap-south-1 AWS_DEFAULT_REGION=ap-south-1
 pip install -q -r requirements.txt awsiotsdk        # no --user flag: CloudShell uses a virtual environment
 python3 -m pytest -q
 ```
-**Expected:** `114 passed`. **If not:** fix the failing test before going on. If pip is slow because of cfn-lint, run `pip install -q pytest sqlglot boto3 pyyaml awsiotsdk` instead.
+**Expected:** `115 passed`. **If not:** fix the failing test before going on. If pip is slow because of cfn-lint, run `pip install -q pytest sqlglot boto3 pyyaml awsiotsdk` instead.
 
 ### 1. Deploy (new stack or update in place)
 ```bash
@@ -499,6 +499,7 @@ Then, outside AWS: delete the LLM API key in Google AI Studio, run `unset LLM_AP
 * Offline vehicles are reported in one e-mail per check, not as one CloudWatch alarm per vehicle. No SLOs or tracing.
 * One AWS account: no separate dev and prod stacks.
 * A replay is started by a person, after the cause is fixed.
+* The IoT rule alarm now watches a metric that exists, but a rule failure itself was not provoked on AWS.
 * No user interface beyond the Athena console and the command-line chatbot.
 
 `docs/PRODUCTION_READINESS.md` lists, area by area, what is built and what a production roll-out needs, the challenges of real hardware, and a phased plan.
@@ -533,7 +534,7 @@ The architecture combines patterns that AWS and the IoT community publish for de
 | v4.1 | issues found in the live v4 run | every rule takes the vehicle id from the topic; clearer test output; verified on AWS | 79 |
 | v4.1.1 | tear-down got stuck in a live run | `scripts/teardown.sh`: one re-runnable command that finds every certificate and the bucket itself and verifies the result | 79 |
 | v5.0 | "make it production level" | Kinesis Data Stream in front; Parquet; state Lambda: newest valid reading wins, future clocks and impossible values rejected, alerts with cool-down, reminders and hysteresis; offline detection; retries, bisect and DLQ; 12 alarms; versioned bucket; load and resilience tests; performance and scalability analysis | 109 |
-| v5.1 | own review: what happens to a reading after the last retry? | failed readings kept in S3 with replay and a live drill; deployment pipeline with OIDC, change set, approval and live checks; GitHub Actions moved to Node 24 versions | 114 |
+| v5.1 | own review: what happens to a reading after the last retry? | failed readings kept in S3 with replay and a live drill; deployment pipeline with OIDC, change set, approval and live checks; GitHub Actions moved to Node 24 versions; three alarms corrected after the AWS run | 115 |
 
 ### References
 All links were opened and checked on 15 October 2026.
@@ -568,7 +569,7 @@ All links were opened and checked on 15 October 2026.
 
 The AWS service documentation used to build and run each part (IoT Core, Firehose, Glue, Athena, DynamoDB, SNS, Lambda, CloudWatch, CloudFormation) is listed in the project's implementation guide.
 
-**AI use.** The code, template, tests and documentation were drafted with an AI assistant (Claude) and the architecture diagram with ChatGPT. I deployed and ran every version in my own AWS account, found and fixed the failures, and checked the design against the sources above.
+**AI use.** The code, template, tests and documentation were drafted with an AI assistant (Claude) and the diagrams with ChatGPT (up to v5.0) and Claude (v5.1). I deployed and ran every version in my own AWS account, found and fixed the failures, and checked the design against the sources above.
 
 ## 13. Screenshots
 
@@ -576,12 +577,15 @@ Evidence from real runs in my own AWS account (region ap-south-1). All data is s
 
 ```
 screenshots/
-├── AWS_Architecture_Diagram-Dark.png                          # architecture diagram v5.0 with AWS icons, dark (shown at the top)
-├── AWS_Architecture_Diagram-Default.png                       # architecture diagram v5.0 with AWS icons, light
-├── AWS_Architecture_Diagram-Flowchart-Dark.png                # v5.0 flowchart, dark (drawn from template.yaml)
-├── AWS_Architecture_Diagram-Flowchart-Default.png             # v5.0 flowchart, light
+├── AWS_Architecture_Diagram-Dark.png                          # architecture diagram v5.1 with AWS icons, dark (shown at the top)
+├── AWS_Architecture_Diagram-Default.png                       # architecture diagram v5.1 with AWS icons, light
+├── AWS_Architecture_Diagram-Flowchart-Dark.png                # v5.1 flowchart, dark (drawn from template.yaml)
+├── AWS_Architecture_Diagram-Flowchart-Default.png             # v5.1 flowchart, light
+├── AWS_Architecture_Diagram-Dark-v5.0.png                     # v5.0 diagram, dark
+├── AWS_Architecture_Diagram-Default-v5.0.png                  # v5.0 diagram, light
 ├── AWS_Architecture_Diagram-Dark(old).png                     # v4.1 diagram, dark (AI-generated, author-checked; three IoT rules)
 ├── AWS_Architecture_Diagram-Default(old).png                  # v4.1 diagram, light
+├── v5.1-*.png                                                # v5.1 on AWS, 23 December 2026 (captions in the section below)
 ├── v5-pytest-and-deploy.png                                   # v5.0: tests (108 at commit b31e1f5; 109 after the last commit), cfn-lint, stack update
 ├── v5-iot-rules-one-rule.png                                  # v5.0: one IoT rule, vehicle_telemetry_ingest
 ├── v5-kinesis-data-stream.png                                 # v5.0: Kinesis data stream vehicle-telemetry-stream, Active
@@ -680,6 +684,83 @@ screenshots/
 ├── cloudshell-errors-user-flag-and-email-placeholder.png      # early CloudShell errors (--user flag, placeholder e-mail)
 └── bedrock-validation-exception.png                           # Bedrock ValidationException (why the LLM option is OpenAI-compatible)
 ```
+
+### v5.1 on AWS (23 December 2026)
+
+Deployed, updated and destroyed with GitHub Actions. What the live run found:
+
+| What happened | Cause | Fix |
+|---|---|---|
+| The first deployment rolled back by itself | Lambda accepts an S3 failure destination only if the role may write to the whole bucket; the role was limited to `aws/lambda/*` | `s3:PutObject` on the bucket |
+| The IoT rule alarm had no data and could never fire | AWS publishes that metric with two dimensions (`ActionType`, `RuleName`); the alarm named one | Both dimensions |
+| The optional no-data alarm and the first dashboard chart missed readings sent over HTTP, as the simulator does | They counted only MQTT | The alarm counts records in the stream; the chart shows both |
+| `state-errors` stayed green while the Lambda failed in the drill | Lambda's `Errors` metric ignores readings that the function hands back for a retry | The alarm adds the function's own `Failed` metric. It went red in the second drill |
+
+The load test ran in a slow CloudShell session (16 messages/s), so the throughput figure to use is still the 96 messages/s measured on 19 October.
+
+**Tests, change set, approval, deploy and live checks: 11 minutes 57 seconds**
+
+![Tests, change set, approval, deploy and live checks: 11 minutes 57 seconds](screenshots/v5.1-deploy-succeeded.png)
+
+**Resilience test 11 of 11, failure drill 5 of 5**
+
+![Resilience test 11 of 11, failure drill 5 of 5](screenshots/v5.1-live-checks-all-passed.png)
+
+**An update shows its change set before approval: here three monitoring resources, nothing replaced**
+
+![An update shows its change set before approval: here three monitoring resources, nothing replaced](screenshots/v5.1-deploy-update-change-set.png)
+
+**The state Lambda reads Kinesis and sends failed readings to S3**
+
+![The state Lambda reads Kinesis and sends failed readings to S3](screenshots/v5.1-state-lambda-kinesis-to-s3.png)
+
+**During the drill: the complete reading is in S3 after 4 attempts, with one queue message**
+
+![During the drill: the complete reading is in S3 after 4 attempts, with one queue message](screenshots/v5.1-failed-reading-kept-in-s3.png)
+
+**The drill repairs the Lambda and replays the reading**
+
+![The drill repairs the Lambda and replays the reading](screenshots/v5.1-failure-drill-replayed.png)
+
+**EventBridge turns each stored batch into a queue message**
+
+![EventBridge turns each stored batch into a queue message](screenshots/v5.1-eventbridge-failed-readings-rule.png)
+
+**The two failure alarms go red during the drill**
+
+![The two failure alarms go red during the drill](screenshots/v5.1-cloudwatch-alarms-react-in-drill.png)
+
+**The 11 alarms, all OK, before the tests**
+
+![The 11 alarms, all OK, before the tests](screenshots/v5.1-cloudwatch-11-alarms-ok.png)
+
+**Dashboard with messages, rule result, stream, lag and delivery**
+
+![Dashboard with messages, rule result, stream, lag and delivery](screenshots/v5.1-cloudwatch-dashboard-top.png)
+
+**One IoT rule**
+
+![One IoT rule](screenshots/v5.1-iot-rule-one-rule.png)
+
+**Seven test events: new fields kept, bad values flagged**
+
+![Seven test events: new fields kept, bad values flagged](screenshots/v5.1-athena-bad-data-handled.png)
+
+**Readings per car, all demo and load-test cars**
+
+![Readings per car, all demo and load-test cars](screenshots/v5.1-athena-readings-per-car.png)
+
+**Latest state per vehicle**
+
+![Latest state per vehicle](screenshots/v5.1-dynamodb-latest-state.png)
+
+**6,000 of 6,000 readings, 0 errors, p95 4.3 s to DynamoDB**
+
+![6,000 of 6,000 readings, 0 errors, p95 4.3 s to DynamoDB](screenshots/v5.1-load-test-6000-no-errors.png)
+
+**Destroy: every resource type checked, nothing left**
+
+![Destroy: every resource type checked, nothing left](screenshots/v5.1-teardown-all-clean.png)
 
 ### v5.0 production upgrade (live run, 19 October 2026)
 
