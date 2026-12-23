@@ -52,7 +52,11 @@ jobs:
           ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
         run: |
           STATUS=$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].StackStatus" --output text 2>/dev/null || echo NONE)
-          case "$STATUS" in NONE|REVIEW_IN_PROGRESS) TYPE=CREATE ;; *) TYPE=UPDATE ;; esac
+          case "$STATUS" in
+            NONE|REVIEW_IN_PROGRESS) TYPE=CREATE ;;
+            ROLLBACK_COMPLETE) echo "::error::The first deployment was rolled back. Run the Destroy workflow, then deploy again."; exit 1 ;;
+            *) TYPE=UPDATE ;;
+          esac
           aws cloudformation create-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" --change-set-type "$TYPE" \
             --template-body file://template.yaml --capabilities CAPABILITY_IAM --tags Key=Project,Value=connected-car \
             --parameters ParameterKey=AlertEmail,ParameterValue="$ALERT_EMAIL" > /dev/null
