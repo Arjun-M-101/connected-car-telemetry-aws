@@ -41,11 +41,16 @@ def test_firehose_reads_the_stream_and_writes_parquet():
     assert "parquet" in sd["SerdeInfo"]["SerializationLibrary"].lower()
 
 
-def test_state_consumer_has_retries_bisect_and_dead_letter_queue():
+def test_state_consumer_has_retries_bisect_and_keeps_failed_readings_in_s3():
     p = R["StateEventSource"]["Properties"]
     assert p["BisectBatchOnFunctionError"] is True
     assert p["FunctionResponseTypes"] == ["ReportBatchItemFailures"]
-    assert p["DestinationConfig"]["OnFailure"]["Destination"] == ["StateDLQ", "Arn"] or "StateDLQ" in str(p["DestinationConfig"])
+    assert "DataBucket" in str(p["DestinationConfig"]["OnFailure"]["Destination"])
+    prefix = R["FailedReadingsRule"]["Properties"]["EventPattern"]["detail"]["object"]["key"][0]["prefix"]
+    assert prefix == "aws/lambda/"                              # fixed by Lambda, not our choice
+    assert "StateDLQ" in str(R["FailedReadingsRule"]["Properties"]["Targets"])
+    allowed = str(R["StateRole"]["Properties"]["Policies"])
+    assert "/aws/lambda/*" in allowed and "s3:ListBucket" in allowed   # both are needed by the destination
     assert p["MaximumRetryAttempts"] >= 1
 
 

@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Connected-car telemetry v5.0 (production) - IoT Core -> Kinesis Data Stream -> (Firehose + validation Lambda -> Parquet in S3 -> Glue/Athena) and (state Lambda -> DynamoDB latest state + alerts with hysteresis), offline detection, DLQ, CloudWatch alarms, per-device X.509 policy
+Description: Connected-car telemetry v5.1 - IoT Core -> Kinesis Data Stream -> (Firehose + validation Lambda -> Parquet in S3 -> Glue/Athena) and (state Lambda -> DynamoDB latest state + alerts with hysteresis), offline detection, failed readings kept in S3 for replay, CloudWatch alarms, per-device X.509 policy
 
 Parameters:
   AlertEmail:
@@ -63,6 +63,8 @@ Resources:
         RestrictPublicBuckets: true
       VersioningConfiguration:
         Status: Enabled
+      NotificationConfiguration:
+        EventBridgeConfiguration: { EventBridgeEnabled: true }
       BucketEncryption:
         ServerSideEncryptionConfiguration:
           - ServerSideEncryptionByDefault:
@@ -70,6 +72,7 @@ Resources:
       LifecycleConfiguration:
         Rules:
           - { Id: expire-raw-backup, Status: Enabled, Prefix: raw/, ExpirationInDays: 90 }
+          - { Id: expire-failed-readings, Status: Enabled, Prefix: aws/lambda/, ExpirationInDays: 30 }
           - { Id: expire-errors, Status: Enabled, Prefix: errors/, ExpirationInDays: 30 }
           - { Id: expire-athena-results, Status: Enabled, Prefix: athena-results/, ExpirationInDays: 30 }
           - Id: telemetry-to-infrequent-access
@@ -430,8 +433,11 @@ Resources:
                 Action: sns:Publish
                 Resource: !Ref AlertTopic
               - Effect: Allow
-                Action: sqs:SendMessage
-                Resource: !GetAtt StateDLQ.Arn
+                Action: s3:PutObject
+                Resource: !Sub "${DataBucket.Arn}/aws/lambda/*"
+              - Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt DataBucket.Arn
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt StateLogGroup.Arn
@@ -625,7 +631,36 @@ Resources:
       FunctionResponseTypes: [ReportBatchItemFailures]
       DestinationConfig:
         OnFailure:
-          Destination: !GetAtt StateDLQ.Arn
+          # S3 keeps the complete readings (SQS would get only their position in the stream, which is
+          # gone after 24 h). Lambda writes to aws/lambda/<mapping id>/...; scripts/replay_failed.py reads it.
+          Destination: !GetAtt DataBucket.Arn
+
+  # One queue message per failed batch: it drives the alarm and is removed when the batch is replayed.
+  FailedReadingsRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: vehicle-telemetry-failed-readings
+      EventPattern:
+        source: [aws.s3]
+        detail-type: [Object Created]
+        detail:
+          bucket: { name: [!Ref DataBucket] }
+          object: { key: [{ prefix: aws/lambda/ }] }
+      Targets:
+        - { Id: dead-letter-queue, Arn: !GetAtt StateDLQ.Arn }
+
+  StateDLQPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref StateDLQ]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sqs:SendMessage
+            Resource: !GetAtt StateDLQ.Arn
+            Condition: { ArnEquals: { "aws:SourceArn": !GetAtt FailedReadingsRule.Arn } }
 
   # ---------------------------------------------------------------- per-vehicle offline detection
   OfflineLogGroup:
@@ -1038,7 +1073,7 @@ Resources:
     Type: AWS::CloudWatch::Alarm
     Properties:
       AlarmName: vehicle-telemetry-state-dlq
-      AlarmDescription: Readings that failed every retry are waiting in the dead-letter queue vehicle-telemetry-state-dlq
+      AlarmDescription: Readings failed every retry and are kept in S3 (aws/lambda/). Fix the cause, then run scripts/replay_failed.py
       Namespace: AWS/SQS
       MetricName: ApproximateNumberOfMessagesVisible
       Dimensions: [{ Name: QueueName, Value: !GetAtt StateDLQ.QueueName }]
@@ -1097,6 +1132,8 @@ Outputs:
     Value: !Ref LatestStateTable
   DeadLetterQueue:
     Value: !Ref StateDLQ
+  FailedReadings:
+    Value: !Sub "s3://${DataBucket}/aws/lambda/"
   DashboardName:
     Value: vehicle-telemetry
   DevicePolicyName:

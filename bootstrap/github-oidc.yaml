@@ -1,0 +1,106 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: One-time setup for the connected-car workflows - GitHub sign-in without stored keys (OIDC) and two roles
+
+# Deployed once by hand (CloudFormation console or CLI). After that GitHub Actions deploys the project, and no AWS
+# key is stored anywhere. The role names do not start with vehicle-telemetry-, so scripts/teardown.sh leaves them.
+
+Parameters:
+  GitHubRepository:
+    Type: String
+    Default: Arjun-M-101/connected-car-telemetry-aws
+    Description: owner/name of the repository that may sign in
+  GitHubOwnerId:
+    Type: String
+    Default: "64570771"
+    Description: Numeric id of the owner. GitHub puts it in the token, so a re-registered account name cannot sign in
+  CreateGitHubProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+    Description: An AWS account can have only one GitHub provider. Choose false if another stack already made it
+
+Conditions:
+  MakeProvider: !Equals [!Ref CreateGitHubProvider, "true"]
+
+Resources:
+  GitHubProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: MakeProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList: [sts.amazonaws.com]
+
+  # Reads the account and prepares a change set. It cannot run one, so it may work from the main branch without approval.
+  PlanRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: connected-car-ci-plan
+      MaxSessionDuration: 3600
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/ReadOnlyAccess]
+      AssumeRolePolicyDocument:
+        Fn::Sub:
+          - |
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+              "Principal":{"Federated":"arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"},
+              "Action":"sts:AssumeRoleWithWebIdentity",
+              "Condition":{
+                "StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"},
+                "StringLike":{"token.actions.githubusercontent.com:sub":[
+                  "repo:${GitHubRepository}:ref:refs/heads/main",
+                  "repo:${Owner}@${GitHubOwnerId}/${Name}@*:ref:refs/heads/main"]}}}]}
+          - Owner: !Select [0, !Split ["/", !Ref GitHubRepository]]
+            Name: !Select [1, !Split ["/", !Ref GitHubRepository]]
+      Policies:
+        - PolicyName: change-set
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: [cloudformation:CreateChangeSet, cloudformation:DeleteChangeSet]
+                Resource: !Sub "arn:aws:cloudformation:*:${AWS::AccountId}:stack/vehicle-telemetry/*"
+
+  # Changes AWS. Only a job in the GitHub environment "aws" can use it, and that environment waits for approval.
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: connected-car-ci-deploy
+      MaxSessionDuration: 3600
+      ManagedPolicyArns: [arn:aws:iam::aws:policy/PowerUserAccess]
+      AssumeRolePolicyDocument:
+        Fn::Sub:
+          - |
+            {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+              "Principal":{"Federated":"arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"},
+              "Action":"sts:AssumeRoleWithWebIdentity",
+              "Condition":{
+                "StringEquals":{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com"},
+                "StringLike":{"token.actions.githubusercontent.com:sub":[
+                  "repo:${GitHubRepository}:environment:aws",
+                  "repo:${Owner}@${GitHubOwnerId}/${Name}@*:environment:aws"]}}}]}
+          - Owner: !Select [0, !Split ["/", !Ref GitHubRepository]]
+            Name: !Select [1, !Split ["/", !Ref GitHubRepository]]
+      Policies:
+        - PolicyName: project-roles
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ManageProjectRolesOnly
+                Effect: Allow
+                Action:
+                  - iam:CreateRole
+                  - iam:DeleteRole
+                  - iam:DeleteRolePolicy
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListRolePolicies
+                  - iam:PassRole
+                  - iam:PutRolePolicy
+                  - iam:TagRole
+                  - iam:UntagRole
+                  - iam:UpdateAssumeRolePolicy
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/vehicle-telemetry-*"
+
+Outputs:
+  PlanRoleName: { Value: !Ref PlanRole }
+  DeployRoleName: { Value: !Ref DeployRole }

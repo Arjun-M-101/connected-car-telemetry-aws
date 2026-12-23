@@ -4,7 +4,9 @@ Sensor data from connected cars flows into AWS, gets validated, and lands in que
 
 > **License:** © 2026 Arjun M. All rights reserved. Published for viewing and evaluation only, see [LICENSE](LICENSE).
 
-> **Status (v5.0, production upgrade):** the pipeline now runs on a production-style architecture: one IoT rule writes to an encrypted **Kinesis Data Stream**; Firehose reads the stream and lands **Parquet**; a **state Lambda** reads the same stream in batches and keeps the latest state per car (newest **valid** reading wins: late, duplicate, future-clock and impossible readings cannot corrupt it) and sends alerts with a cool-down, reminders and **hysteresis**; a scheduled check reports **offline** vehicles; failures retry, then land in a **dead-letter queue**; 11 alarms watch it (12 with the optional no-data alarm). `load_test.py` measures throughput and latency, `resilience_test.py` proves the real-world cases on the live stack. See [docs/PERFORMANCE_SCALABILITY.md](docs/PERFORMANCE_SCALABILITY.md) for the current-vs-production analysis.
+> **New in v5.1 (December 2026):** a reading that fails every retry is now kept in S3 in full and can be replayed with one command; GitHub Actions deploys, checks and destroys the stack after a manual approval, with no stored AWS key. Tested locally; the AWS run is pending, so the screenshots and diagrams below still show v5.0.
+>
+> **Status (v5.0, production upgrade):** the pipeline now runs on a production-style architecture: one IoT rule writes to an encrypted **Kinesis Data Stream**; Firehose reads the stream and lands **Parquet**; a **state Lambda** reads the same stream in batches and keeps the latest state per car (newest **valid** reading wins: late, duplicate, future-clock and impossible readings cannot corrupt it) and sends alerts with a cool-down, reminders and **hysteresis**; a scheduled check reports **offline** vehicles; failures retry, then are kept in S3 for replay, with a queue that raises the alarm; 11 alarms watch it (12 with the optional no-data alarm). `load_test.py` measures throughput and latency, `resilience_test.py` proves the real-world cases on the live stack. See [docs/PERFORMANCE_SCALABILITY.md](docs/PERFORMANCE_SCALABILITY.md) for the current-vs-production analysis.
 >
 > Earlier status (v4.1): proof of concept with production-minded foundations. The sensors are **simulated** (`simulator.py`), and a real-device-style publisher (`device_mqtt.py`) uses X.509 certificates over MQTT. Everything on the AWS side is real and is created from one CloudFormation template. All data is synthetic.
 
@@ -43,7 +45,7 @@ Sensor data from connected cars flows into AWS, gets validated, and lands in que
 | Report to driver / support team | SNS alert e-mail, DynamoDB latest state per car, SQL reports, chatbot |
 | AI chatbot | `chatbot.py`: 7 fixed read-only Athena queries; an LLM (any OpenAI-compatible API such as Google Gemini, or Amazon Bedrock, or OpenAI) picks the query and phrases the answer; keyword fallback without an LLM |
 | Different or bad data from real devices | validation Lambda: typed and range-checked fields, unknown fields kept in `extras`, problems flagged in `dq_issues`, original message kept in `raw/` |
-| Operations | CloudWatch dashboard, 11 alarms (12 with the optional no-data alarm) sent to a separate operations SNS topic, custom metrics from the state Lambda, log groups with 30-day retention, dead-letter queue |
+| Operations | CloudWatch dashboard, 11 alarms (12 with the optional no-data alarm) sent to a separate operations SNS topic, custom metrics from the state Lambda, log groups with 30-day retention, failed readings kept for replay |
 | Security | per-device IoT policy, identity taken from the MQTT topic, TLS-only encrypted private bucket, DynamoDB point-in-time recovery, no secrets in code |
 
 ## 2. How it works
@@ -55,7 +57,7 @@ Sensor data from connected cars flows into AWS, gets validated, and lands in que
 5. **AWS Glue Data Catalog** defines the Parquet table `telemetry` with partition projection (no crawler), and **Amazon Athena** queries it in the workgroup `vehicle-telemetry` (1 GB scan limit per query).
 6. **Real-time path:** the **state Lambda** `vehicle-telemetry-state` reads the stream in batches of up to 100. It updates one item per car in **DynamoDB** `vehicle-latest-state` only if the reading is newer than the stored one (a late or replayed reading never overwrites newer data). Times are parsed to epoch milliseconds (any ISO-8601 form with a zone); a reading more than 5 minutes ahead of AWS time, or with impossible values, cannot change the state. If a tyre is below 28 psi it sends **one** e-mail at once, a reminder every `AlertCooldownSeconds` (15 minutes) while still low, and one "back to normal" e-mail when every tyre is at least 29 psi (hysteresis: values around 28 do not flap).
 7. **Offline detection:** every 5 minutes `vehicle-telemetry-offline-check` reports vehicles with no reading for `OfflineAfterMinutes` (10) in one summary e-mail; each vehicle once, until it sends again.
-8. **Failures:** a failing record is retried (batch split in half, up to 3 retries); what still fails is recorded in the SQS **dead-letter queue** `vehicle-telemetry-state-dlq` and raises an alarm.
+8. **Failures:** a failing record is retried (batch split in half, up to 3 retries); what still fails is stored in S3 under `aws/lambda/` with the complete reading. EventBridge puts one message per stored batch into the queue `vehicle-telemetry-state-dlq`, which raises an alarm. After the cause is fixed, `python3 scripts/replay_failed.py` sends the readings through the state Lambda again, removes them from S3 and empties the queue. Until v5.0 the queue got only the position of the reading in the stream, and the stream keeps data for 24 hours, so a later replay was impossible.
 9. **CloudWatch** shows a dashboard (stream, lag, Firehose, Lambdas, alerts, offline vehicles) and sends 11 alarms to a separate operations SNS topic.
 10. **Chatbot** maps a question to one of 7 fixed queries, runs it on Athena and, if an LLM is configured, asks the LLM to phrase the small result.
 
@@ -66,7 +68,7 @@ The history path (S3/Athena) is **near-real-time** (about 2 minutes with the dem
 ```
 .
 ├── README.md                       this file: design, playbook, troubleshooting
-├── template.yaml                   CloudFormation: every AWS resource (45), incl. the code of the 3 Lambdas
+├── template.yaml                   CloudFormation: every AWS resource (47), incl. the code of the 3 Lambdas
 ├── simulator.py                    simulated cars (AWS credentials over HTTPS)
 ├── device_mqtt.py                  real-device-style publisher (X.509 certificate, MQTT, store-and-forward outbox)
 ├── send_test_events.py             7 schema-drift / bad-data test events for vehicle CAR-900
@@ -77,14 +79,17 @@ The history path (S3/Athena) is **near-real-time** (about 2 minutes with the dem
 ├── scripts/
 │   ├── provision_device.sh         create an IoT thing + certificate and attach the device policy (safe to re-run)
 │   ├── deprovision_device.sh       remove one device and EVERY certificate attached to it (asks AWS)
+│   ├── replay_failed.py            send readings that failed every retry through the state Lambda again (v5.1)
+│   ├── failure_drill.py            break, store, repair, replay: proves the above on the live stack (v5.1)
 │   └── teardown.sh                 delete the whole project, fix what blocks the delete, prove nothing is left
-├── tests/                          109 unit tests (no AWS account needed)
+├── bootstrap/github-oidc.yaml      one-time setup: GitHub sign-in to AWS and two roles (v5.1)
+├── tests/                          114 unit tests (no AWS account needed)
 ├── screenshots/                    architecture diagram and redacted evidence from real runs (section 13)
 ├── docs/
 │   ├── PRODUCTION_READINESS.md     gap analysis and roadmap from proof of concept to production
 │   └── PERFORMANCE_SCALABILITY.md  current (v4.1) vs production (v5.0) architecture: limits, numbers, improvements
 ├── requirements.txt
-├── .github/workflows/ci.yml        runs the tests, cfn-lint and a shell syntax check on every push
+├── .github/workflows/              ci.yml (every push), deploy.yml and destroy.yml (started by hand, with approval)
 └── LICENSE                         # All rights reserved (view and evaluate only)
 ```
 
@@ -173,7 +178,7 @@ The free tier of an external LLM API may use prompts to improve the provider's p
 | vehicle-telemetry-transform-errors | the validation Lambda crashes |
 | vehicle-telemetry-state-errors | the state Lambda fails (it retries) |
 | vehicle-telemetry-state-lag | latest state is more than 60 s behind the stream for 3 minutes |
-| vehicle-telemetry-state-dlq | a reading failed every retry and is in the dead-letter queue |
+| vehicle-telemetry-state-dlq | a reading failed every retry and waits in S3 for a replay |
 | vehicle-telemetry-parquet-conversion-failed | Firehose could not convert records to Parquet |
 | vehicle-telemetry-offline-check-errors | the offline-detection Lambda failed |
 | vehicle-telemetry-alert-delivery-failed | SNS cannot deliver a driver/support alert |
@@ -185,7 +190,7 @@ The free tier of an external LLM API may use prompts to improve the provider's p
 
 ```bash
 pip install -r requirements.txt
-python3 -m pytest -q          # 109 passed, no AWS account needed
+python3 -m pytest -q          # 114 passed, no AWS account needed
 cfn-lint template.yaml
 ```
 
@@ -195,11 +200,23 @@ cfn-lint template.yaml
 | tests/test_chatbot.py | read-only queries, partition filter, SQL parses (sqlglot), injection blocked, routing incl. `data_quality`, LLM client retries and fallback, key never in errors |
 | tests/test_transform.py | the validation Lambda taken from the template, rule error actions, Glue columns, bucket and device policy |
 | tests/test_device_and_events.py | device outbox and the CAR-900 test events |
-| tests/test_rules_and_device.py | one rule, id from the topic and used as partition key; Firehose reads the stream and writes Parquet; retries, bisect and DLQ; template under 51,200 bytes; every !Ref/!GetAtt/${} exists; Lambda names and log groups; stream encryption; 12 alarms to operations; PITR; spoof-test verdict |
+| tests/test_rules_and_device.py | one rule, id from the topic and used as partition key; Firehose reads the stream and writes Parquet; retries, bisect and the S3 store for failed readings; template under 51,200 bytes; every !Ref/!GetAtt/${} exists; Lambda names and log groups; stream encryption; 12 alarms to operations; PITR; spoof-test verdict |
 | tests/test_state_processor.py | the state and offline Lambdas taken from the template, with a fake DynamoDB that evaluates the update and condition expressions: newest reading wins, late replays and duplicates, time formats, future clocks, bad times, impossible values, dropped sensors, cool-down and reminder, hysteresis and recovery, per-vehicle alerts, only the failed record retried, alert retried if SNS fails, offline reported once, metrics |
+| tests/test_replay_failed.py | replay in the format AWS stores, through the real state Lambda: accepted batches removed, failing or unreadable ones kept, late replays ignored |
 | tests/test_load_test.py | percentile and summary helpers of the load test |
 
 `.github/workflows/ci.yml` runs the tests and `cfn-lint` on every push and pull request.
+
+### Deployment pipeline (v5.1)
+
+**Actions -> Deploy -> Run workflow:** tests -> CloudFormation change set -> your approval -> exactly that change set is executed -> `resilience_test.py --athena` and `failure_drill.py` run on the live stack. **Actions -> Destroy** runs `teardown.sh`, which fails if anything is left. A push never deploys, because a running stack costs money.
+
+One-time setup:
+1. CloudFormation, ap-south-1: create a stack `connected-car-bootstrap` from `bootstrap/github-oidc.yaml`. If the account already has a GitHub identity provider, set `CreateGitHubProvider` to `false`. For a fork, change the two GitHub parameters.
+2. GitHub -> Settings -> Environments: create `aws`, add yourself under **Required reviewers**, allow only the `main` branch.
+3. GitHub -> Settings -> Secrets and variables -> Actions: add `AWS_ACCOUNT_ID` and `ALERT_EMAIL`.
+
+GitHub signs in with a short-lived token (OIDC). The role that prepares the change set cannot execute it; the role that can is available only to a job in the approved `aws` environment, and its IAM rights cover only roles named `vehicle-telemetry-*`.
 
 ---
 
@@ -217,7 +234,7 @@ export AWS_REGION=ap-south-1 AWS_DEFAULT_REGION=ap-south-1
 pip install -q -r requirements.txt awsiotsdk        # no --user flag: CloudShell uses a virtual environment
 python3 -m pytest -q
 ```
-**Expected:** `109 passed`. **If not:** fix the failing test before going on. If pip is slow because of cfn-lint, run `pip install -q pytest sqlglot boto3 pyyaml awsiotsdk` instead.
+**Expected:** `114 passed`. **If not:** fix the failing test before going on. If pip is slow because of cfn-lint, run `pip install -q pytest sqlglot boto3 pyyaml awsiotsdk` instead.
 
 ### 1. Deploy (new stack or update in place)
 ```bash
@@ -479,8 +496,9 @@ Then, outside AWS: delete the LLM API key in Google AI Studio, run `unset LLM_AP
 
 * Sensors are simulated; `device_mqtt.py` was tested from CloudShell, not on vehicle hardware. `load_test.py` tests hundreds of vehicles from one CloudShell, not millions.
 * Alerts are e-mail only (de-duplicated per car since v5.0); no SMS, push or ticketing.
-* No per-vehicle offline alarm, SLOs or tracing.
-* CI only; no automatic deployment (CD) or separate dev/prod stacks.
+* Offline vehicles are reported in one e-mail per check, not as one CloudWatch alarm per vehicle. No SLOs or tracing.
+* One AWS account: no separate dev and prod stacks.
+* A replay is started by a person, after the cause is fixed.
 * No user interface beyond the Athena console and the command-line chatbot.
 
 `docs/PRODUCTION_READINESS.md` lists, area by area, what is built and what a production roll-out needs, the challenges of real hardware, and a phased plan.
@@ -515,6 +533,7 @@ The architecture combines patterns that AWS and the IoT community publish for de
 | v4.1 | issues found in the live v4 run | every rule takes the vehicle id from the topic; clearer test output; verified on AWS | 79 |
 | v4.1.1 | tear-down got stuck in a live run | `scripts/teardown.sh`: one re-runnable command that finds every certificate and the bucket itself and verifies the result | 79 |
 | v5.0 | "make it production level" | Kinesis Data Stream in front; Parquet; state Lambda: newest valid reading wins, future clocks and impossible values rejected, alerts with cool-down, reminders and hysteresis; offline detection; retries, bisect and DLQ; 12 alarms; versioned bucket; load and resilience tests; performance and scalability analysis | 109 |
+| v5.1 | own review: what happens to a reading after the last retry? | failed readings kept in S3 with replay and a live drill; deployment pipeline with OIDC, change set, approval and live checks; GitHub Actions moved to Node 24 versions | 114 |
 
 ### References
 All links were opened and checked on 15 October 2026.

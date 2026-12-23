@@ -114,7 +114,7 @@ PRODUCTION_READINESS.md (v4) listed "Kinesis Data Streams **or** MSK". v5.0 uses
 | A sensor drops out | the old value stays and looks current | removed: the item always equals the newest reading | `test_value_missing_in_the_newest_reading...` |
 | Pressure hovers around 28 psi | e-mail on every reading below 28 | one alert, a reminder every 15 min, back-to-normal only at 29 psi (hysteresis) | `test_recovery_needs_the_hysteresis_margin`, resilience check 6 |
 | Car stops sending (battery, no coverage) | nobody notices | offline after 10 min, one summary e-mail | `test_offline_vehicles_are_reported_once...` |
-| A downstream write fails | message lost (error log only) | retried (bisect, per record), then in the DLQ with an alarm; the stream keeps 24 h for replay | `test_failed_write_is_reported...`, `test_alert_is_retried_if_sns_fails` |
+| A downstream write fails | message lost (error log only) | retried (bisect, per record), then stored in S3 with an alarm and replayed with one command (v5.1); the stream also keeps 24 h | `test_failed_write_is_reported...`, `test_alert_is_retried_if_sns_fails` |
 
 ## 6. Cost drivers (what grows with the fleet)
 
@@ -137,7 +137,7 @@ Prices differ by region; check the AWS pricing pages for ap-south-1 before quoti
 2. **The one structural change:** a Kinesis Data Stream between IoT Core and everything else. It buffers (24 h replay), keeps each car's readings in order (partition key = vehicle ID) and feeds two independent consumers. It scales by shards (1,000 records/s each) or automatically in ON_DEMAND mode.
 3. **The two consumers:** Firehose writes Parquet for Athena (cheaper, faster scans); the state Lambda keeps the newest valid reading per car and decides alerts with cool-down and hysteresis.
 4. **Real-world data:** duplicates, late data, wrong clocks, impossible values, dropouts and silent cars are each handled, and each has a test (section 5).
-5. **Operations:** failures retry, then go to a dead-letter queue; 12 alarms cover throttling, lag, conversion and errors.
+5. **Operations:** failures retry, then are kept in S3 for replay; 12 alarms cover throttling, lag, conversion and errors.
 6. **Proof:** 109 unit tests, cfn-lint, `load_test.py` (throughput and p50/p95 latency) and `resilience_test.py` on the live stack.
 7. **Still open, and why:** multi-account CD, organisation security services, real hardware, a 10,000-car test and a UI (section 9). These need an organisation, not more code.
 

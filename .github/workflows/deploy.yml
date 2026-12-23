@@ -1,0 +1,133 @@
+name: Deploy
+
+# Started by hand, because a running stack costs money. The order is:
+# tests -> change set -> your approval -> deploy -> live checks.
+# No AWS key is stored: GitHub signs in with a short-lived token (OIDC).
+on:
+  workflow_dispatch:
+    inputs:
+      live_checks:
+        description: Run the resilience test and the failure drill (about 10 minutes)
+        type: boolean
+        default: true
+
+concurrency:
+  group: aws
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+  AWS_PAGER: ""
+  STACK: vehicle-telemetry
+  CHANGE_SET: github-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  test:
+    name: Tests
+    uses: ./.github/workflows/ci.yml
+
+  plan:
+    name: Change set
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      change_set: ${{ steps.make.outputs.change_set }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/connected-car-ci-plan
+      - name: Create the change set
+        id: make
+        env:
+          ALERT_EMAIL: ${{ secrets.ALERT_EMAIL }}
+        run: |
+          STATUS=$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].StackStatus" --output text 2>/dev/null || echo NONE)
+          case "$STATUS" in NONE|REVIEW_IN_PROGRESS) TYPE=CREATE ;; *) TYPE=UPDATE ;; esac
+          aws cloudformation create-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" --change-set-type "$TYPE" \
+            --template-body file://template.yaml --capabilities CAPABILITY_IAM --tags Key=Project,Value=connected-car \
+            --parameters ParameterKey=AlertEmail,ParameterValue="$ALERT_EMAIL" > /dev/null
+          if ! aws cloudformation wait change-set-create-complete --stack-name "$STACK" --change-set-name "$CHANGE_SET"; then
+            REASON=$(aws cloudformation describe-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" --query StatusReason --output text)
+            echo "$REASON"
+            if grep -qiE "didn't contain changes|no updates" <<< "$REASON"; then
+              echo "## No changes: the stack is up to date" >> "$GITHUB_STEP_SUMMARY"; echo "change_set=" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            exit 1
+          fi
+          { echo "## Change set ($TYPE)"; echo; echo "| Action | Resource | Type | Replaced |"; echo "|---|---|---|---|"
+            aws cloudformation describe-change-set --stack-name "$STACK" --change-set-name "$CHANGE_SET" --output json \
+              --query "Changes[].ResourceChange.[Action,LogicalResourceId,ResourceType,Replacement]" \
+              | python3 -c 'import json,sys; [print("| " + " | ".join(str(c or "-") for c in row) + " |") for row in json.load(sys.stdin)]'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "change_set=$CHANGE_SET" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    name: Deploy and check
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    environment: aws # waits for approval; only this environment can use the deploy role
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/connected-car-ci-deploy
+          role-duration-seconds: 3600
+      - name: Execute exactly the change set that was reviewed
+        if: needs.plan.outputs.change_set != ''
+        env:
+          REVIEWED: ${{ needs.plan.outputs.change_set }}
+        run: |
+          aws cloudformation execute-change-set --stack-name "$STACK" --change-set-name "$REVIEWED"
+          while :; do
+            sleep 15
+            STATUS=$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].StackStatus" --output text)
+            echo "$STATUS"
+            case "$STATUS" in
+              CREATE_COMPLETE|UPDATE_COMPLETE) break ;;
+              *_IN_PROGRESS) ;;
+              *) aws cloudformation describe-stack-events --stack-name "$STACK" --output table \
+                   --query "StackEvents[?contains(ResourceStatus,'FAILED')].[LogicalResourceId,ResourceStatusReason]"; exit 1 ;;
+            esac
+          done
+      - name: Wait until the Lambdas read the new stream
+        if: inputs.live_checks
+        run: |
+          for _ in $(seq 1 40); do
+            STATE=$(aws lambda list-event-source-mappings --function-name vehicle-telemetry-state --query "EventSourceMappings[0].State" --output text)
+            [ "$STATE" = Enabled ] && break
+            sleep 5
+          done
+          echo "Event source mapping: $STATE"
+          sleep 90
+      - name: Resilience test (late, duplicate, wrong clock, sensor fault, alert)
+        if: inputs.live_checks
+        run: |
+          python -m pip install --quiet boto3
+          python resilience_test.py --athena | tee resilience.txt
+          { echo "## Resilience test"; echo '```'; grep -E 'PASS|FAIL|RESULT' resilience.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        shell: bash -eo pipefail {0}
+      - name: Failure drill (break, store, repair, replay)
+        if: inputs.live_checks
+        run: |
+          python scripts/failure_drill.py | tee drill.txt
+          { echo "## Failure drill"; echo '```'; grep -E 'PASS|FAIL|RESULT' drill.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        shell: bash -eo pipefail {0}
+      - run: echo "**Run the Destroy workflow when you finish; the stack costs money while it exists.**" >> "$GITHUB_STEP_SUMMARY"
