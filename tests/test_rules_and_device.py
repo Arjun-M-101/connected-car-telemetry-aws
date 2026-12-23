@@ -54,6 +54,15 @@ def test_state_consumer_has_retries_bisect_and_keeps_failed_readings_in_s3():
     assert p["MaximumRetryAttempts"] >= 1
 
 
+def test_alarms_use_metrics_that_aws_really_publishes():
+    # Found on the live stack: AWS/IoT Failure has two dimensions, and Lambda Errors ignores readings reported for retry.
+    rule = R["RuleFailureAlarm"]["Properties"]["Dimensions"]
+    assert {d["Name"] for d in rule} == {"ActionType", "RuleName"}
+    assert R["NoDataAlarm"]["Properties"]["MetricName"] == "IncomingRecords"     # MQTT and HTTP publishers
+    watched = {m["MetricStat"]["Metric"]["MetricName"] for m in R["StateErrorAlarm"]["Properties"]["Metrics"] if "MetricStat" in m}
+    assert watched == {"Errors", "Failed"}
+
+
 def test_template_can_be_deployed_without_an_s3_bucket():
     # aws cloudformation deploy sends the template body directly only up to 51,200 bytes
     size = (ROOT / "template.yaml").stat().st_size
