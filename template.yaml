@@ -434,7 +434,8 @@ Resources:
                 Resource: !Ref AlertTopic
               - Effect: Allow
                 Action: s3:PutObject
-                Resource: !Sub "${DataBucket.Arn}/aws/lambda/*"
+                # Lambda writes only to aws/lambda/, but it refuses the destination unless the whole bucket is allowed.
+                Resource: !Sub "${DataBucket.Arn}/*"
               - Effect: Allow
                 Action: s3:ListBucket
                 Resource: !GetAtt DataBucket.Arn
