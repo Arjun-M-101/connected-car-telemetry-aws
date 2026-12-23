@@ -1,6 +1,6 @@
 # From proof of concept to production: status, gaps and roadmap (v5.0)
 
-**Status (19 Oct 2026, project v5.0):** the data path is built to a production architecture: one IoT rule into an encrypted **Amazon Kinesis Data Stream**, Firehose to **Parquet**, a state Lambda that keeps the newest valid reading per car and sends alerts with hysteresis, offline detection, retries with a dead-letter queue and 12 alarms. What is **not** production yet is mostly outside the code: a second environment and a deployment pipeline, organisation-level security services, real hardware and a fleet-scale test, and a user interface. Each gap is listed below with the reason it is not built here.
+**Status (19 Oct 2026, project v5.0):** the data path is built to a production architecture: one IoT rule into an encrypted **Amazon Kinesis Data Stream**, Firehose to **Parquet**, a state Lambda that keeps the newest valid reading per car and sends alerts with hysteresis, offline detection, retries, failed readings kept for replay (v5.1) and 12 alarms. What is **not** production yet is mostly outside the code: a second environment, organisation-level security services, real hardware and a fleet-scale test, and a user interface. Each gap is listed below with the reason it is not built here.
 
 The performance and scalability comparison of v4.1 and v5.0, with numbers, is in [PERFORMANCE_SCALABILITY.md](PERFORMANCE_SCALABILITY.md).
 
@@ -14,10 +14,10 @@ The performance and scalability comparison of v4.1 and v5.0, with numbers, is in
 | Alerts | **Per-vehicle cool-down, reminders, hysteresis, recovery message**, SNS message attributes for routing | SMS/push to a driver app, tickets for support, escalation, per-customer preferences | needs a driver app and a ticketing system |
 | Fleet health | **Offline detection** every 5 minutes, one summary e-mail, metric `VehiclesOffline` | IoT Fleet Indexing connectivity status for MQTT devices; GSI instead of a scan above ~100,000 vehicles | the scan is cheap and simple up to that size |
 | Schema / format change | Validation Lambda: typed known fields, unknown fields in `extras`, bad values and bad or future times flagged, raw copy kept, `schema_version` | Glue Schema Registry and versioned contracts per device model | needs several real device types |
-| Failure handling | Retries, batch bisection, per-record failure reporting, **SQS dead-letter queue**, 24 h stream replay | Replay runbook automation from the DLQ | the stream keeps 24 h, so a manual replay is possible |
+| Failure handling | Retries, batch bisection, per-record failure reporting, failed readings **kept in S3 for 30 days** with an alarm and `scripts/replay_failed.py` (v5.1), 24 h stream replay | Automatic replay with a limit on attempts | a person should fix the cause first |
 | Observability | Dashboard; **12 alarms** (11 + optional no-data): rule failures, stream throttling, consumer lag, DLQ, Parquet conversion, Lambda errors, freshness, delivery, alert delivery; custom metrics | SLOs and error budgets, on-call routing (PagerDuty/Opsgenie), runbook per alarm, tracing | needs an operations team |
-| Infrastructure as code | One CloudFormation template (45 resources), tested by 109 unit tests and cfn-lint, a reference-integrity test and a size test | Same template deployed to dev and prod **accounts** (AWS multi-account best practice; fixed names are safe per account) | one personal account |
-| CI/CD | CI: pytest, cfn-lint, shell syntax on every push | CD: GitHub Actions with an AWS OIDC role, change sets reviewed, dev -> prod promotion | needs a second account and approvals |
+| Infrastructure as code | One CloudFormation template (47 resources), tested by 114 unit tests and cfn-lint, a reference-integrity test and a size test | Same template deployed to dev and prod **accounts** (AWS multi-account best practice; fixed names are safe per account) | one personal account |
+| CI/CD | CI on every push. CD (v5.1): GitHub Actions with AWS OIDC roles, reviewed change set, approval, live checks, one-click destroy | dev -> prod promotion | needs a second account |
 | Security | Least-privilege roles per function, per-device certificate and policy, topic-trusted identity, TLS-only private bucket with versioning, encrypted stream, queue and table, PITR | Customer-managed KMS keys, CloudTrail + GuardDuty + Security Hub + Config, IoT Device Defender, certificate rotation, pen test, privacy impact assessment (DPDP Act / GDPR) | organisation-level services and reviews |
 | Performance proof | `load_test.py` (throughput, p50/p95 latency), `resilience_test.py` (late, duplicate, future clock, bad value, hysteresis) | 10,000+ vehicle test with several load generators | needs quota increases and budget |
 | User interface | CloudShell, Athena, dashboard, chatbot CLI | QuickSight/Grafana, support web app, driver app, chatbot behind an authenticated API | separate product work |
@@ -72,12 +72,13 @@ The performance and scalability comparison of v4.1 and v5.0, with numbers, is in
 | 2 (v4 / v4.1) | Validation and schema flexibility, observability, security hardening, device identity, playbook | done |
 | 2b (v4.1.1) | Re-runnable, verifying tear-down | done |
 | 3 (v5.0) | Kinesis Data Stream, Parquet, newest-valid-wins state, alert hysteresis, offline detection, DLQ, 12 alarms, load and resilience tests, scalability analysis | done |
-| 4 | CD pipeline with OIDC; dev and prod accounts | 2 to 3 days |
-| 5 | Real hardware proof (Raspberry Pi, ESP32 or OBD-II) | 1 to 2 weeks |
-| 6 | UI: dashboards on Athena; support web app; chatbot behind API Gateway + Cognito | 1 to 2 weeks |
-| 7 | Driver/support channels: SMS or push, tickets, escalation | 1 week |
-| 8 | 10,000+ vehicle test; Iceberg and compaction; Managed Flink aggregates if needed | 1 to 2 weeks |
-| 9 | Security review: KMS, CloudTrail, GuardDuty, Device Defender, pen test, privacy impact assessment | 1 to 2 weeks |
+| 4 (v5.1) | CD pipeline with OIDC, approval and live checks; replay of failed readings | built, AWS run pending |
+| 5 | separate dev and prod accounts | 1 to 2 days |
+| 6 | Real hardware proof (Raspberry Pi, ESP32 or OBD-II) | 1 to 2 weeks |
+| 7 | UI: dashboards on Athena; support web app; chatbot behind API Gateway + Cognito | 1 to 2 weeks |
+| 8 | Driver/support channels: SMS or push, tickets, escalation | 1 week |
+| 9 | 10,000+ vehicle test; Iceberg and compaction; Managed Flink aggregates if needed | 1 to 2 weeks |
+| 10 | Security review: KMS, CloudTrail, GuardDuty, Device Defender, pen test, privacy impact assessment | 1 to 2 weeks |
 
 **Terraform vs CloudFormation:** CloudFormation needs nothing installed in CloudShell. Porting to Terraform is mechanical if the team standard requires it.
 

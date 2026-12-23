@@ -1,13 +1,24 @@
-name: ci
-on: [push, pull_request]
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_call: # the deploy workflow runs these same checks first
+
+permissions:
+  contents: read
+
 jobs:
   checks:
+    name: Tests and template checks
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.11" }
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
       - run: pip install -r requirements.txt
       - run: pytest -q
-      - run: cfn-lint template.yaml
+      - run: cfn-lint template.yaml bootstrap/github-oidc.yaml
       - run: for f in scripts/*.sh; do bash -n "$f" || exit 1; done
