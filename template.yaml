@@ -913,10 +913,10 @@ Resources:
     Condition: NoDataAlarmOn
     Properties:
       AlarmName: vehicle-telemetry-no-data
-      AlarmDescription: No MQTT messages received for 10 minutes (fleet silent or ingestion broken)
-      Namespace: AWS/IoT
-      MetricName: PublishIn.Success
-      Dimensions: [{ Name: Protocol, Value: MQTT }]
+      AlarmDescription: No readings reached the stream for 10 minutes (fleet silent or ingestion broken)
+      Namespace: AWS/Kinesis
+      MetricName: IncomingRecords
+      Dimensions: [{ Name: StreamName, Value: !Ref TelemetryStream }]
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 2
@@ -933,7 +933,8 @@ Resources:
       AlarmDescription: The IoT rule could not write to the Kinesis stream (see log group /vehicle-telemetry/iot-rule-errors)
       Namespace: AWS/IoT
       MetricName: Failure
-      Dimensions: [{ Name: RuleName, Value: vehicle_telemetry_ingest }]
+      # AWS publishes this metric only with both dimensions; with RuleName alone the alarm never gets data.
+      Dimensions: [{ Name: ActionType, Value: Kinesis }, { Name: RuleName, Value: vehicle_telemetry_ingest }]
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
@@ -1043,11 +1044,21 @@ Resources:
     Properties:
       AlarmName: vehicle-telemetry-state-errors
       AlarmDescription: The latest-state/alert Lambda failed (it retries; see /aws/lambda/vehicle-telemetry-state)
-      Namespace: AWS/Lambda
-      MetricName: Errors
-      Dimensions: [{ Name: FunctionName, Value: !Ref StateFunction }]
-      Statistic: Sum
-      Period: 300
+      # Errors counts crashes; a reading the function reports back for a retry is only in its own metric, Failed.
+      Metrics:
+        - { Id: total, Expression: "FILL(crashed, 0) + FILL(failed, 0)", Label: Crashes and failed readings }
+        - Id: crashed
+          ReturnData: false
+          MetricStat:
+            Metric: { Namespace: AWS/Lambda, MetricName: Errors, Dimensions: [{ Name: FunctionName, Value: !Ref StateFunction }] }
+            Period: 300
+            Stat: Sum
+        - Id: failed
+          ReturnData: false
+          MetricStat:
+            Metric: { Namespace: VehicleTelemetry, MetricName: Failed, Dimensions: [{ Name: Stage, Value: state }] }
+            Period: 300
+            Stat: Sum
       EvaluationPeriods: 1
       Threshold: 0
       ComparisonOperator: GreaterThanThreshold
@@ -1108,7 +1119,7 @@ Resources:
       DashboardName: vehicle-telemetry
       DashboardBody: !Sub |
         {"widgets":[
-         {"type":"metric","x":0,"y":0,"width":8,"height":6,"properties":{"title":"Messages from vehicles (MQTT publish in)","region":"${AWS::Region}","stat":"Sum","period":60,"metrics":[["AWS/IoT","PublishIn.Success","Protocol","MQTT"],["AWS/IoT","Success","RuleName","vehicle_telemetry_ingest"],["AWS/IoT","Failure","RuleName","vehicle_telemetry_ingest"]]}},
+         {"type":"metric","x":0,"y":0,"width":8,"height":6,"properties":{"title":"Messages from vehicles and rule result","region":"${AWS::Region}","stat":"Sum","period":60,"metrics":[["AWS/IoT","PublishIn.Success","Protocol","MQTT"],["AWS/IoT","PublishIn.Success","Protocol","HTTP"],["AWS/IoT","Success","ActionType","Kinesis","RuleName","vehicle_telemetry_ingest"],["AWS/IoT","Failure","ActionType","Kinesis","RuleName","vehicle_telemetry_ingest"]]}},
          {"type":"metric","x":8,"y":0,"width":8,"height":6,"properties":{"title":"Kinesis stream: records in / throttled","region":"${AWS::Region}","stat":"Sum","period":60,"metrics":[["AWS/Kinesis","IncomingRecords","StreamName","${TelemetryStream}"],["AWS/Kinesis","WriteProvisionedThroughputExceeded","StreamName","${TelemetryStream}"]]}},
          {"type":"metric","x":16,"y":0,"width":8,"height":6,"properties":{"title":"Latest-state lag (ms, iterator age)","region":"${AWS::Region}","stat":"Maximum","period":60,"metrics":[["AWS/Lambda","IteratorAge","FunctionName","${StateFunction}"]]}},
          {"type":"metric","x":0,"y":6,"width":8,"height":6,"properties":{"title":"Firehose records and delivery","region":"${AWS::Region}","stat":"Sum","period":60,"metrics":[["AWS/Firehose","IncomingRecords","DeliveryStreamName","${DeliveryStream}"],["AWS/Firehose","DeliveryToS3.Records","DeliveryStreamName","${DeliveryStream}"]]}},
