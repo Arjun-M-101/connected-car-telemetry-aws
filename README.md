@@ -14,7 +14,7 @@ Sensor data from connected cars flows into AWS, gets validated, and lands in que
 
 ![Architecture diagram v5.1](screenshots/AWS_Architecture_Diagram-Dark.png)
 
-*Architecture v5.1 with official AWS icons (light version: [AWS_Architecture_Diagram-Default.png](screenshots/AWS_Architecture_Diagram-Default.png)), made with an AI tool (Claude) from `template.yaml`. The red frame is new in v5.1. The same design as a plain flowchart: `AWS_Architecture_Diagram-Flowchart-Dark.png` and `AWS_Architecture_Diagram-Flowchart-Default.png`. Earlier diagrams are kept: v5.0 as `AWS_Architecture_Diagram-Dark-v5.0.png` and `AWS_Architecture_Diagram-Default-v5.0.png`, v4.1 (three IoT rules) as `AWS_Architecture_Diagram-Dark(old).png` and `AWS_Architecture_Diagram-Default(old).png`.*
+*Architecture v5.1 with official AWS icons (light version: [AWS_Architecture_Diagram-Default.png](screenshots/AWS_Architecture_Diagram-Default.png)). The red frame is new in v5.1. The same design as a flowchart, with the same step numbers: [dark](screenshots/AWS_Architecture_Diagram-Flowchart-Dark.png), [light](screenshots/AWS_Architecture_Diagram-Flowchart-Default.png). Diagrams made with the help of an AI LLM (Claude) from `template.yaml`.*
 
 ## Contents
 1. [What it covers](#1-what-it-covers)
@@ -529,7 +529,7 @@ The architecture combines patterns that AWS and the IoT community publish for de
 |---|---|---|---|
 | v1 | the brief: sensor -> AWS service -> table, three sensor groups | IoT Core, Firehose, S3, Glue, Athena; low-tyre e-mail; simulator with a leak scenario | - |
 | v2 | is a 60-second buffer "real time"? and a suggestion to try an AI chatbot | DynamoDB latest state; chatbot with fixed queries and keyword fallback; CI | 27 |
-| v3 | Bedrock blocked on the account; no paid OpenAI balance | OpenAI-compatible LLM client with a free Gemini key | 39 |
+| v3 | Bedrock blocked on the account | OpenAI-compatible LLM client with a free Gemini key | 39 |
 | v4 | different data from real devices, real hardware, production grade, observability, security | validation Lambda and raw copy, dashboard and alarms, device policy and X.509 publisher, playbook | 70 |
 | v4.1 | issues found in the live v4 run | every rule takes the vehicle id from the topic; clearer test output; verified on AWS | 79 |
 | v4.1.1 | tear-down got stuck in a live run | `scripts/teardown.sh`: one re-runnable command that finds every certificate and the bucket itself and verifies the result | 79 |
@@ -569,7 +569,7 @@ All links were opened and checked on 15 October 2026.
 
 The AWS service documentation used to build and run each part (IoT Core, Firehose, Glue, Athena, DynamoDB, SNS, Lambda, CloudWatch, CloudFormation) is listed in the project's implementation guide.
 
-**AI use.** The code, template, tests and documentation were drafted with an AI assistant (Claude) and the diagrams with ChatGPT (up to v5.0) and Claude (v5.1). I deployed and ran every version in my own AWS account, found and fixed the failures, and checked the design against the sources above.
+**AI use.** The code, the documentation and the current diagrams were made with the help of an AI assistant (Claude); the v5.0 architecture diagram came from ChatGPT. Every version was run in my own AWS account and checked with unit tests and live tests.
 
 ## 13. Screenshots
 
@@ -583,7 +583,7 @@ screenshots/
 ├── AWS_Architecture_Diagram-Flowchart-Default.png             # v5.1 flowchart, light
 ├── AWS_Architecture_Diagram-Dark-v5.0.png                     # v5.0 diagram, dark
 ├── AWS_Architecture_Diagram-Default-v5.0.png                  # v5.0 diagram, light
-├── AWS_Architecture_Diagram-Dark(old).png                     # v4.1 diagram, dark (AI-generated, author-checked; three IoT rules)
+├── AWS_Architecture_Diagram-Dark(old).png                     # v4.1 diagram, dark (three IoT rules)
 ├── AWS_Architecture_Diagram-Default(old).png                  # v4.1 diagram, light
 ├── v5.1-*.png                                                # v5.1 on AWS, 23 December 2026 (captions in the section below)
 ├── v5-pytest-and-deploy.png                                   # v5.0: tests (108 at commit b31e1f5; 109 after the last commit), cfn-lint, stack update
@@ -681,7 +681,6 @@ screenshots/
 ├── device-cert-spoof-test-v4.png                              # spoof test, v4 script (ended with a traceback, fixed in v4.1)
 ├── athena-car102-count-zero-after-spoof.png                   # Athena: nothing accepted on CAR-102 after the spoof attempt
 ├── device-cert-spoof-test-verdict-v4.1.png                    # spoof test, v4.1 script: REJECTED, the expected outcome
-├── cloudshell-errors-user-flag-and-email-placeholder.png      # early CloudShell errors (--user flag, placeholder e-mail)
 └── bedrock-validation-exception.png                           # Bedrock ValidationException (why the LLM option is OpenAI-compatible)
 ```
 
