@@ -50,7 +50,7 @@ def test_state_consumer_has_retries_bisect_and_keeps_failed_readings_in_s3():
     assert prefix == "aws/lambda/"                              # fixed by Lambda, not our choice
     assert "StateDLQ" in str(R["FailedReadingsRule"]["Properties"]["Targets"])
     allowed = str(R["StateRole"]["Properties"]["Policies"])
-    assert "/aws/lambda/*" in allowed and "s3:ListBucket" in allowed   # both are needed by the destination
+    assert "${DataBucket.Arn}/*" in allowed and "s3:ListBucket" in allowed   # Lambda checks both on the whole bucket
     assert p["MaximumRetryAttempts"] >= 1
 
 
