@@ -138,10 +138,12 @@ Prices differ by region; check the AWS pricing pages for ap-south-1 before quoti
 3. **The two consumers:** Firehose writes Parquet for Athena (cheaper, faster scans); the state Lambda keeps the newest valid reading per car and decides alerts with cool-down and hysteresis.
 4. **Real-world data:** duplicates, late data, wrong clocks, impossible values, dropouts and silent cars are each handled, and each has a test (section 5).
 5. **Operations:** failures retry, then are kept in S3 for replay; 12 alarms cover throttling, lag, conversion and errors.
-6. **Proof:** 109 unit tests, cfn-lint, `load_test.py` (throughput and p50/p95 latency) and `resilience_test.py` on the live stack.
+6. **Proof:** 115 unit tests (109 in v5.0), cfn-lint, `load_test.py` (throughput and p50/p95 latency) and `resilience_test.py` on the live stack.
 7. **Still open, and why:** multi-account CD, organisation security services, real hardware, a 10,000-car test and a UI (section 9). These need an organisation, not more code.
 
 ## 8. Is v5.0 production grade?
+
+> **Correction, December 2026 (v5.1):** the answer below is from October. Two parts of it were not true for v5.0. The queue for failed readings kept only the position in the stream, which the stream forgets after 24 hours, and one alarm could never fire. Version 5.1 keeps the complete reading in S3 for 30 days, replays it with one script, and corrects the alarms. Both were tested on AWS on 23 December 2026.
 
 **The architecture and the data path, yes:** it follows the AWS pattern for IoT telemetry (IoT Core -> Kinesis -> Firehose/Lambda -> S3/DynamoDB), handles the failure modes real devices create, has no path that loses a message without an alarm, and is tested. **The system as a whole, not yet:** a roll-out also needs the items in section 9, most of which are organisational (accounts, security services, on-call, privacy review) or need hardware and budget. The accurate statement for a review: *"production-grade architecture and data handling, verified with load and resilience tests in one account; environments, organisation security and hardware integration are the next phase."*
 
